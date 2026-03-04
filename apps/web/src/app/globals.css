@@ -1,0 +1,11 @@
+@import "tailwindcss";
+
+@theme {
+  --color-orange-500: #f97316;
+  --color-orange-600: #ea580c;
+  --color-slate-950: #020617;
+}
+
+* {
+  box-sizing: border-box;
+}
