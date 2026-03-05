@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto'
 import { getDb, users, workspaces, workspaceApiKeys, subscriptions } from '@webhookkit/db'
 import { z } from 'zod'
 import { API_KEY_PREFIX } from '@webhookkit/config'
+import { checkRateLimit } from '@/lib/rate-limit'
 
 export const dynamic = 'force-dynamic'
 
@@ -15,6 +16,13 @@ const signupSchema = z.object({
 
 export async function POST(req: Request) {
   try {
+    // Rate limit signup by IP (use generic key for now)
+    const clientIp = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ?? 'unknown'
+    const { allowed } = checkRateLimit('signup:' + clientIp)
+    if (!allowed) {
+      return NextResponse.json({ status: 'fail', message: 'Rate limit exceeded' }, { status: 429 })
+    }
+
     const body = await req.json()
     const result = signupSchema.safeParse(body)
 

@@ -1,9 +1,59 @@
 import { Worker, type Job } from 'bullmq'
 import { Redis } from 'ioredis'
 import { createHmac } from 'node:crypto'
+import { URL } from 'node:url'
+import { resolve as dnsResolve } from 'node:dns/promises'
 import { getDb, deliveries, endpoints } from '@webhookkit/db'
 import { RETRY_DELAYS, MAX_ATTEMPTS } from '@webhookkit/config'
 import { eq } from 'drizzle-orm'
+
+const BLOCKED_IP_RANGES = [
+  /^127\./,
+  /^10\./,
+  /^172\.(1[6-9]|2\d|3[01])\./,
+  /^192\.168\./,
+  /^169\.254\./,
+  /^0\./,
+  /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./,
+  /^::1$/,
+  /^fc00:/i,
+  /^fe80:/i,
+  /^fd/i,
+]
+
+const BLOCKED_HOSTNAMES = [
+  'localhost',
+  'metadata.google.internal',
+  'instance-data',
+  '169.254.169.254',
+]
+
+function isPrivateIp(ip: string): boolean {
+  return BLOCKED_IP_RANGES.some(p => p.test(ip))
+}
+
+async function isPrivateUrl(urlString: string): Promise<boolean> {
+  let parsed: URL
+  try {
+    parsed = new URL(urlString)
+  } catch {
+    return true
+  }
+  const hostname = parsed.hostname.toLowerCase()
+  if (BLOCKED_HOSTNAMES.includes(hostname)) return true
+  if (isPrivateIp(hostname)) return true
+
+  // DNS rebinding protection: resolve hostname and check resolved IPs
+  try {
+    const addresses = await dnsResolve(hostname)
+    for (const addr of addresses) {
+      if (isPrivateIp(addr)) return true
+    }
+  } catch {
+    return true // DNS failure — block to be safe
+  }
+  return false
+}
 
 interface DeliveryJob {
   deliveryId: string
@@ -36,6 +86,16 @@ async function processDelivery(job: Job<DeliveryJob>): Promise<void> {
 
   if (!endpoint) {
     console.error(`Endpoint ${delivery.endpointId} not found`)
+    return
+  }
+
+  // SSRF protection: double-check URL at delivery time (with DNS resolution)
+  if (await isPrivateUrl(endpoint.url)) {
+    console.error(`Delivery ${deliveryId} blocked: private URL ${endpoint.url}`)
+    await db
+      .update(deliveries)
+      .set({ status: 'dead', responseBody: 'Blocked: private URL' })
+      .where(eq(deliveries.id, deliveryId))
     return
   }
 

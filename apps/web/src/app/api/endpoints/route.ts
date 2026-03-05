@@ -4,6 +4,8 @@ import { getDb, endpoints } from '@webhookkit/db'
 import { eq } from 'drizzle-orm'
 import { z } from 'zod'
 import { getWorkspaceFromSession } from '@/lib/get-workspace'
+import { isPrivateUrlStrict } from '@/lib/url-validation'
+import { checkRateLimit } from '@/lib/rate-limit'
 import { SECRET_PREFIX } from '@webhookkit/config'
 
 export const dynamic = 'force-dynamic'
@@ -36,7 +38,22 @@ export async function POST(req: Request) {
       )
     }
 
+    // Rate limit endpoint creation
+    const { allowed } = checkRateLimit('ep:' + workspace.id)
+    if (!allowed) {
+      return NextResponse.json({ status: 'fail', message: 'Rate limit exceeded' }, { status: 429 })
+    }
+
     const { name, url, events } = result.data
+
+    // SSRF protection: block private/internal IPs (with DNS resolution)
+    if (await isPrivateUrlStrict(url)) {
+      return NextResponse.json(
+        { status: 'fail', message: 'URL must not point to a private or internal address' },
+        { status: 400 }
+      )
+    }
+
     const secret = result.data.secret ?? SECRET_PREFIX + randomBytes(32).toString('hex')
     const db = getDb()
 

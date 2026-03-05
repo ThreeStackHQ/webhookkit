@@ -3,6 +3,7 @@ import { getDb, deliveries } from '@webhookkit/db'
 import { eq, and } from 'drizzle-orm'
 import { getWorkspaceFromSession } from '@/lib/get-workspace'
 import { getQueue } from '@/lib/queue'
+import { checkRateLimit } from '@/lib/rate-limit'
 
 export const dynamic = 'force-dynamic'
 
@@ -17,6 +18,12 @@ export async function POST(
       return NextResponse.json({ status: 'fail', message: 'Unauthorized' }, { status: 401 })
     }
 
+    // Rate limit retries to prevent amplification attacks
+    const { allowed } = checkRateLimit('retry:' + workspace.id)
+    if (!allowed) {
+      return NextResponse.json({ status: 'fail', message: 'Rate limit exceeded' }, { status: 429 })
+    }
+
     const db = getDb()
     const [delivery] = await db
       .select()
@@ -26,6 +33,14 @@ export async function POST(
 
     if (!delivery) {
       return NextResponse.json({ status: 'fail', message: 'Delivery not found' }, { status: 404 })
+    }
+
+    // Only allow retry for failed or dead deliveries
+    if (delivery.status !== 'failed' && delivery.status !== 'dead') {
+      return NextResponse.json(
+        { status: 'fail', message: 'Only failed or dead deliveries can be retried' },
+        { status: 400 }
+      )
     }
 
     // Reset and re-enqueue
